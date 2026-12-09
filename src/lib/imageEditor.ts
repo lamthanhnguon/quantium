@@ -1,3 +1,7 @@
+import { applyRetouch } from './retouch'
+import type { Retouch } from './retouch'
+import type { Masks } from './segmentation'
+
 export type Adjustments = {
   brightness: number // 100 = giữ nguyên
   contrast: number // 100 = giữ nguyên
@@ -21,6 +25,9 @@ export const defaultAdjustments: Adjustments = {
 type RenderOptions = {
   maxSide?: number // thu nhỏ để xem trước cho nhẹ
   background?: string // nền (cần cho JPEG vì không có độ trong suốt)
+  masks?: Masks // mặt nạ tóc/da (nếu đã nhận diện xong)
+  retouch?: Retouch // thông số đổi màu tóc/da
+  showMasks?: boolean // hiện vùng nhận diện (chỉ dùng khi xem trước)
 }
 
 // Luôn vẽ từ ảnh gốc theo bộ thông số hiện tại, ảnh gốc không bị thay đổi.
@@ -35,16 +42,29 @@ export function render(
 
   const srcW = img.naturalWidth
   const srcH = img.naturalHeight
-  const swap = adj.rotation % 180 !== 0
-  const fullW = swap ? srcH : srcW
-  const fullH = swap ? srcW : srcH
   const scale = options.maxSide
-    ? Math.min(1, options.maxSide / Math.max(fullW, fullH))
+    ? Math.min(1, options.maxSide / Math.max(srcW, srcH))
     : 1
 
+  // Bước 1: vẽ ảnh gốc (đã thu nhỏ nếu cần) lên canvas nền, rồi đổi màu tóc/da
+  const baseW = Math.max(1, Math.round(srcW * scale))
+  const baseH = Math.max(1, Math.round(srcH * scale))
+  const base = document.createElement('canvas')
+  base.width = baseW
+  base.height = baseH
+  const bctx = base.getContext('2d', { willReadFrequently: true })
+  if (!bctx) return
+  bctx.imageSmoothingQuality = 'high'
+  bctx.drawImage(img, 0, 0, baseW, baseH)
+  if (options.masks && options.retouch) {
+    applyRetouch(bctx, baseW, baseH, options.masks, options.retouch, options.showMasks ?? false)
+  }
+
+  // Bước 2: xoay, lật và chỉnh màu chung
+  const swap = adj.rotation % 180 !== 0
   // Đổi kích thước canvas sẽ tự reset mọi trạng thái vẽ
-  canvas.width = Math.max(1, Math.round(fullW * scale))
-  canvas.height = Math.max(1, Math.round(fullH * scale))
+  canvas.width = swap ? baseH : baseW
+  canvas.height = swap ? baseW : baseH
 
   if (options.background) {
     ctx.fillStyle = options.background
@@ -55,25 +75,22 @@ export function render(
   ctx.translate(canvas.width / 2, canvas.height / 2)
   ctx.scale(adj.flipX ? -1 : 1, adj.flipY ? -1 : 1)
   ctx.rotate((adj.rotation * Math.PI) / 180)
-  ctx.drawImage(
-    img,
-    (-srcW * scale) / 2,
-    (-srcH * scale) / 2,
-    srcW * scale,
-    srcH * scale,
-  )
+  ctx.drawImage(base, -baseW / 2, -baseH / 2)
 }
 
-// Xuất ảnh ở độ phân giải gốc (không thu nhỏ)
+// Xuất ảnh ở độ phân giải gốc (không thu nhỏ, không hiện lớp vùng nhận diện)
 export function exportImage(
   img: HTMLImageElement,
   adj: Adjustments,
   format: ExportFormat,
   quality: number, // 0 đến 1, chỉ có tác dụng với JPEG và WebP
+  extras: { masks?: Masks; retouch?: Retouch } = {},
 ): Promise<Blob | null> {
   const canvas = document.createElement('canvas')
   render(img, adj, canvas, {
     background: format === 'image/jpeg' ? '#ffffff' : undefined,
+    masks: extras.masks,
+    retouch: extras.retouch,
   })
   return new Promise((resolve) => canvas.toBlob(resolve, format, quality))
 }
